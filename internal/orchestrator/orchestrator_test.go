@@ -187,3 +187,37 @@ func TestRun_InvalidRowsReported(t *testing.T) {
 		t.Errorf("InvalidRows = %d, want 1", ms.sent[0].InvalidRows)
 	}
 }
+
+func TestRun_EmailIncludesMonthlyAndYearlyTotals(t *testing.T) {
+	repo := storage.NewMockRepository()
+	seedAccount(repo)
+	ms := &mockSender{}
+	orch := orchestrator.New(repo, ms, defaultConfig())
+
+	csv := "id,date,transaction\n" +
+		"0,15/12/2025,+100\n" +
+		"1,15/07/2026,+60.5\n" +
+		"2,28/07/2026,-10.3\n" +
+		"3,02/08/2026,-20.46\n"
+	p := parser.NewCsvParser(strings.NewReader(csv))
+	if err := orch.Run(context.Background(), p, "ACC-001", "totals.csv"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	data := ms.sent[0]
+	july := data.ByYear[1]
+	if july.Month != "July" || july.TotalCredit != 60.5 || july.TotalDebit != -10.3 || july.Net != 50.2 {
+		t.Errorf("July totals = %+v, want credit 60.5, debit -10.3, net 50.2", july)
+	}
+
+	if len(data.Years) != 2 {
+		t.Fatalf("Years len = %d, want 2", len(data.Years))
+	}
+	if data.Years[0].Year != 2025 || data.Years[1].Year != 2026 {
+		t.Errorf("Years order = %d, %d; want 2025, 2026", data.Years[0].Year, data.Years[1].Year)
+	}
+	y2026 := data.Years[1]
+	if y2026.TxnCount != 3 || y2026.TotalCredit != 60.5 || y2026.TotalDebit != -30.76 || y2026.Net != 29.74 {
+		t.Errorf("2026 totals = %+v, want 3 txns, credit 60.5, debit -30.76, net 29.74", y2026)
+	}
+}

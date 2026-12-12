@@ -125,30 +125,48 @@ func idempotencyKey(path, accountId string) string {
 }
 
 // toSenderData translates an aggregator.Summary into the email package's DTO.
-// Flattens ByYear→ByMonth into a flat slice sorted chronologically (year then month).
+// Flattens ByYear→ByMonth into a flat slice sorted chronologically (year then month)
+// and derives one totals row per year from the monthly totals.
 func toSenderData(s aggregator.Summary) sender.SenderData {
 	var months []sender.MonthDataDTO
+	var years []sender.YearTotalDTO
 	for yearKey, ys := range s.ByYear {
 		year, _ := strconv.Atoi(yearKey)
+		// Sum the year in cents so the annual total matches the months exactly.
+		var creditCents, debitCents int64
 		for _, ms := range ys.ByMonth {
 			months = append(months, sender.MonthDataDTO{
-				Year:      year,
-				MonthNum:  ms.MonthNum,
-				Month:     ms.Month,
-				TxnCount:  ms.TxnCount,
-				AvgCredit: ms.AvgCredit,
-				AvgDebit:  ms.AvgDebit,
+				Year:        year,
+				MonthNum:    ms.MonthNum,
+				Month:       ms.Month,
+				TxnCount:    ms.TxnCount,
+				AvgCredit:   ms.AvgCredit,
+				AvgDebit:    ms.AvgDebit,
+				TotalCredit: ms.TotalCredit(),
+				TotalDebit:  ms.TotalDebit(),
+				Net:         ms.Net(),
 			})
+			creditCents += ms.TotalCreditCents
+			debitCents += ms.TotalDebitCents
 		}
+		years = append(years, sender.YearTotalDTO{
+			Year:        year,
+			TxnCount:    ys.TxnCount,
+			TotalCredit: float64(creditCents) / 100,
+			TotalDebit:  float64(debitCents) / 100,
+			Net:         float64(creditCents+debitCents) / 100,
+		})
 	}
 	sort.Slice(months, func(i, j int) bool {
 		ki := months[i].Year*12 + months[i].MonthNum
 		kj := months[j].Year*12 + months[j].MonthNum
 		return ki < kj
 	})
+	sort.Slice(years, func(i, j int) bool { return years[i].Year < years[j].Year })
 	return sender.SenderData{
 		TotalBalance: s.TotalBalance,
 		ByYear:       months,
 		InvalidRows:  s.InvalidRows,
+		Years:        years,
 	}
 }
