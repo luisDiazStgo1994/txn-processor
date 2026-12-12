@@ -20,6 +20,8 @@
     tr:last-child td { border-bottom: none; }
     .credit { color: #00b140; }
     .debit { color: #e04040; }
+    .year-totals { margin-top: 24px; }
+    .year-totals td { font-weight: bold; }
     .notes { margin-top: 24px; padding: 16px; background: #fff8e1; border-left: 4px solid #ffb300; border-radius: 4px; font-size: 14px; color: #6d4c00; }
     .notes strong { color: #e65100; }
     .footer { background: #f9f9f9; text-align: center; padding: 16px; font-size: 12px; color: #aaa; border-top: 1px solid #eee; }
@@ -53,6 +55,9 @@
               <th>Transactions</th>
               <th>Avg Credit</th>
               <th>Avg Debit</th>
+              <th>Total In</th>
+              <th>Total Out</th>
+              <th>Net</th>
             </tr>
           </thead>
           <tbody>
@@ -62,11 +67,41 @@
               <td>{{.TxnCount}}</td>
               <td class="credit">+${{printf "%.2f" .AvgCredit}}</td>
               <td class="debit">-${{printf "%.2f" (absFloat .AvgDebit)}}</td>
+              <td class="credit">+${{printf "%.2f" .TotalCredit}}</td>
+              <td class="debit">-${{printf "%.2f" (absFloat .TotalDebit)}}</td>
+              {{if lt .Net 0.0}}<td class="debit">-${{printf "%.2f" (absFloat .Net)}}</td>{{else}}<td class="credit">+${{printf "%.2f" .Net}}</td>{{end}}
             </tr>
             {{end}}
           </tbody>
         </table>
       </div>
+
+      {{if .Years}}
+      <div class="table-scroll">
+        <table class="year-totals">
+          <thead>
+            <tr>
+              <th>Year</th>
+              <th>Transactions</th>
+              <th>Total In</th>
+              <th>Total Out</th>
+              <th>Net</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range .Years}}
+            <tr>
+              <td>{{.Year}}</td>
+              <td>{{.TxnCount}}</td>
+              <td class="credit">+${{printf "%.2f" .TotalCredit}}</td>
+              <td class="debit">-${{printf "%.2f" (absFloat .TotalDebit)}}</td>
+              {{if lt .Net 0.0}}<td class="debit">-${{printf "%.2f" (absFloat .Net)}}</td>{{else}}<td class="credit">+${{printf "%.2f" .Net}}</td>{{end}}
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      {{end}}
 
       {{if gt .InvalidRows 0}}
       <div class="notes">

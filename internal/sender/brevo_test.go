@@ -175,3 +175,67 @@ func (t rewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	req.URL.Host = strings.TrimPrefix(t.url, "http://")
 	return t.base.RoundTrip(req)
 }
+
+func TestBrevoSender_Send_RealTemplateRendersTotals(t *testing.T) {
+	var capturedBody brevoPayload
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		json.Unmarshal(body, &capturedBody)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer server.Close()
+
+	bs, err := NewBrevoSender("key", "s@t.com", "S", filepath.Join("..", "..", "templates", "email.html"))
+	if err != nil {
+		t.Fatalf("load real template: %v", err)
+	}
+	bs.client = server.Client()
+	bs.client.Transport = rewriteTransport{base: http.DefaultTransport, url: server.URL}
+
+	data := SenderData{
+		TotalBalance: 29.74,
+		ByYear: []MonthDataDTO{
+			{Year: 2026, MonthNum: 7, Month: "July", TxnCount: 2, AvgCredit: 60.5, AvgDebit: -10.3, TotalCredit: 60.5, TotalDebit: -10.3, Net: 50.2},
+			{Year: 2026, MonthNum: 8, Month: "August", TxnCount: 1, AvgDebit: -20.46, TotalDebit: -20.46, Net: -20.46},
+		},
+		Years: []YearTotalDTO{
+			{Year: 2026, TxnCount: 3, TotalCredit: 60.5, TotalDebit: -30.76, Net: 29.74},
+		},
+	}
+	if err := bs.Send(context.Background(), "u@e.com", data); err != nil {
+		t.Fatal(err)
+	}
+
+	html := capturedBody.HTMLContent
+	for _, want := range []string{"Total In", "+$50.20", "-$20.46", "-$30.76", "+$29.74", `class="year-totals"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("HTML should contain %q", want)
+		}
+	}
+}
+
+func TestBrevoSender_Send_RealTemplateWithoutYears(t *testing.T) {
+	var capturedBody brevoPayload
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		json.Unmarshal(body, &capturedBody)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer server.Close()
+
+	bs, err := NewBrevoSender("key", "s@t.com", "S", filepath.Join("..", "..", "templates", "email.html"))
+	if err != nil {
+		t.Fatalf("load real template: %v", err)
+	}
+	bs.client = server.Client()
+	bs.client.Transport = rewriteTransport{base: http.DefaultTransport, url: server.URL}
+
+	if err := bs.Send(context.Background(), "u@e.com", SenderData{TotalBalance: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(capturedBody.HTMLContent, `class="year-totals"`) {
+		t.Error("year totals table should be hidden when there are no years")
+	}
+}
