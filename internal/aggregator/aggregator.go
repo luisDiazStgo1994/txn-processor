@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/luisDiazStgo1994/txn-processor/internal/parser"
@@ -35,6 +36,23 @@ type monthSummary struct {
 	AvgDebit    float64
 	CreditCount int // exported so Welford state survives JSON round-trips
 	DebitCount  int // exported so Welford state survives JSON round-trips
+
+	// Exact monthly totals, kept in integer cents so that summing many
+	// amounts never accumulates floating-point drift. TotalDebitCents is
+	// negative (or zero), mirroring the sign convention of AvgDebit.
+	TotalCreditCents int64
+	TotalDebitCents  int64
+}
+
+// TotalCredit returns the sum of all credits in the month, in currency units.
+func (ms monthSummary) TotalCredit() float64 { return float64(ms.TotalCreditCents) / 100 }
+
+// TotalDebit returns the sum of all debits in the month (negative or zero).
+func (ms monthSummary) TotalDebit() float64 { return float64(ms.TotalDebitCents) / 100 }
+
+// Net returns credits plus debits for the month.
+func (ms monthSummary) Net() float64 {
+	return float64(ms.TotalCreditCents+ms.TotalDebitCents) / 100
 }
 
 // yearSummary holds all monthly aggregates for a single calendar year.
@@ -49,6 +67,11 @@ type Summary struct {
 	TotalBalance float64
 	ByYear       map[string]yearSummary // key: year string ("2026", ...)
 	InvalidRows  int                    // rows that failed parsing (below error threshold)
+
+	// TotalsTracked is true when monthly totals were accumulated from the
+	// first row. Checkpoints written before totals existed decode with
+	// false, which tells Compute to backfill them from the averages.
+	TotalsTracked bool
 }
 
 // RowError records a single parse/validation failure during processing.
@@ -92,8 +115,9 @@ func New(p parser.Parser, repo storage.Repository, accountID, fileKey string, ch
 // the recorded checkpoint row.
 func (a *Aggregator) Compute(ctx context.Context) (Summary, error) {
 	summary := Summary{
-		AccountID: a.accountID,
-		ByYear:    make(map[string]yearSummary),
+		AccountID:     a.accountID,
+		ByYear:        make(map[string]yearSummary),
+		TotalsTracked: true,
 	}
 
 	if err := a.parser.ReadHeader(); err != nil {
@@ -143,8 +167,14 @@ func (a *Aggregator) Compute(ctx context.Context) (Summary, error) {
 			return summary, fmt.Errorf("aggregator: get file summary from db: %w", err)
 		}
 		if fileSummaryRow.SummaryJSON != nil {
+			// Reset the flag so a checkpoint written by an older version
+			// (which has no such field) is detected after decoding.
+			summary.TotalsTracked = false
 			if err := json.Unmarshal(fileSummaryRow.SummaryJSON, &summary); err != nil {
 				return summary, fmt.Errorf("aggregator: unmarshal summary json from db: %w", err)
+			}
+			if !summary.TotalsTracked {
+				summary.backfillTotals()
 			}
 		}
 	}
@@ -289,12 +319,35 @@ func (ys *yearSummary) apply(txn Transaction) {
 		ms.CreditCount++
 		// Welford-style running average: avgnew = avgold + (x - avgold) / n
 		ms.AvgCredit += (txn.Amount - ms.AvgCredit) / float64(ms.CreditCount)
+		ms.TotalCreditCents += toCents(txn.Amount)
 	} else {
 		ms.DebitCount++
 		ms.AvgDebit += (txn.Amount - ms.AvgDebit) / float64(ms.DebitCount)
+		ms.TotalDebitCents += toCents(txn.Amount)
 	}
 
 	ys.ByMonth[key] = ms
+}
+
+// toCents converts a currency amount to integer cents, rounding to the
+// nearest cent so values like 10.30 (stored as 10.2999...) map to 1030.
+func toCents(amount float64) int64 {
+	return int64(math.Round(amount * 100))
+}
+
+// backfillTotals rebuilds monthly totals for a summary restored from a
+// checkpoint written before totals were tracked. Welford averages times
+// their counts recover the sums, rounded to the nearest cent.
+func (s *Summary) backfillTotals() {
+	for yearKey, ys := range s.ByYear {
+		for monthKey, ms := range ys.ByMonth {
+			ms.TotalCreditCents = toCents(ms.AvgCredit * float64(ms.CreditCount))
+			ms.TotalDebitCents = toCents(ms.AvgDebit * float64(ms.DebitCount))
+			ys.ByMonth[monthKey] = ms
+		}
+		s.ByYear[yearKey] = ys
+	}
+	s.TotalsTracked = true
 }
 
 // txnCount returns the total number of transactions across all years.
