@@ -1,6 +1,6 @@
 # txn-processor
 
-A Go service that processes CSV transaction files, computes per-account summaries (balance, monthly averages), persists results in PostgreSQL, and delivers an HTML report via email using the Brevo API.
+A Go service that processes CSV transaction files, computes per-account summaries (balance, monthly averages, monthly and yearly totals), persists results in PostgreSQL, and delivers an HTML report via email using the Brevo API.
 
 ## Architecture
 
@@ -125,6 +125,22 @@ go test ./...
 | Duplicate file run (same file + account) | Idempotent — resumes from checkpoint, skips email if already sent |
 | Crash mid-processing | Heartbeat expires → lock released → next run resumes from last checkpoint |
 
+## Monthly and Yearly Totals
+
+Besides the average credit and debit, each month in the summary tracks how much money came in, how much went out, and the net:
+
+| Column | Meaning |
+|---|---|
+| Total In | Sum of all credits in the month |
+| Total Out | Sum of all debits in the month |
+| Net | Total In minus Total Out (shown with its sign) |
+
+Below the monthly table, the email adds one row per year with the same totals.
+
+- **Exact amounts** — totals are summed in integer cents, so adding thousands of small amounts never drifts the way a floating-point sum can. Averages and the total balance are unchanged.
+- **Checkpoint-safe** — totals are stored inside the checkpointed summary, so a resumed file keeps the totals of the rows processed before the crash. A checkpoint written by an older version (without totals) is detected on resume and its totals are rebuilt from the averages.
+- **Derived yearly totals** — yearly totals are not stored. They are computed from the monthly totals when the email is built, so a year always matches its months.
+
 ## Project Structure
 
 | File | Purpose |
@@ -132,7 +148,7 @@ go test ./...
 | `cmd/main.go` | Entry point — loads config, wires dependencies, runs pipeline |
 | `config/config.go` | Reads environment variables with validation |
 | `internal/parser/` | CSV parsing with `Parser` interface |
-| `internal/aggregator/` | Computes balance, monthly averages, tracks row errors |
+| `internal/aggregator/` | Computes balance, monthly averages and totals, tracks row errors |
 | `internal/storage/` | `Repository` interface + Postgres implementation |
 | `internal/sender/` | `Sender` interface + Brevo (production) and SMTP (fallback) |
 | `internal/orchestrator/` | Coordinates the full pipeline |
